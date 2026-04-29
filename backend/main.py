@@ -1,72 +1,139 @@
-# main.py
-
 from fastapi import FastAPI, UploadFile, File
-from fastapi.middleware.cors import CORSMiddleware
-import shutil
-import os
+import shutil, os
 
-from schemas.input_schema import UserInput
-from schemas.output_schema import FinalOutput
-from services.pipeline import run_pipeline
+from schemas.location_schema import LocationInput
+from schemas.rainfall_schema import RainfallLocationInput
+
+from features.log_lat import FarmAnalyzer
+from features.doctor import detect_disease
+
+from model.crop_recomm import predict_crop
+from model.rainfall_recommend import predict_rain
+
+from services.pipeline import generate_alerts, run_pipeline
 
 
-app = FastAPI(title="OSIT AI Farming API 🚜")
 
-# =========================
-# CORS (for frontend later)
-# =========================
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
 
-# =========================
-# Root Endpoint
-# =========================
+app = FastAPI(title="OSIT API ")
+
+
 @app.get("/")
 def root():
-    return {"message": "Welcome to OSIT AI Farming API 🚜"}
+    return {"message":"OSIT API  Running Successfully"}
 
 
-# =========================
-# Main Prediction Endpoint
-# =========================
-@app.post("/predict", response_model=FinalOutput)
-def predict(data: UserInput):
-    result = run_pipeline(data.dict())
-    return result
+# ----------------------------
+# 1 Location intelligence
+# ----------------------------
+@app.post("/analyze-location")
+def analyze_location(data: LocationInput):
+
+    analyzer = FarmAnalyzer(data.lat, data.lon)
+    analyzer.fetch_all()
+
+    return analyzer.get_features()
 
 
-# =========================
-# Image Upload Endpoint
-# =========================
-@app.post("/predict-with-image", response_model=FinalOutput)
-def predict_with_image(
-    lat: float,
-    lon: float,
-    file: UploadFile = File(...)
-):
-    file_path = f"temp_{file.filename}"
-    
-    with open(file_path, "wb") as buffer:
-        shutil.copyfileobj(file.file, buffer)
-        
-    data = {
-        "lat": lat,
-        "lon": lon,
-        "image": file_path
+# ----------------------------
+# 2 ML Crop Prediction
+# ----------------------------
+
+
+
+@app.post("/crop-prediction")
+def crop_prediction(data: LocationInput):
+
+    # 1 fetch soil + weather
+    analyzer = FarmAnalyzer(data.lat, data.lon)
+    analyzer.fetch_all()
+
+    features = analyzer.get_features()
+
+    # 2 pass features into ML model
+    crop = predict_crop([
+        features["N"],
+        features["P"],
+        features["K"],
+        features["temperature"],
+        features["humidity"],
+        features["ph"],
+        features["rainfall"]
+    ])
+
+    return {
+        "location": {
+            "lat": data.lat,
+            "lon": data.lon
+        },
+        "soil_weather_features": features,
+        "recommended_crop": crop
     }
 
-    result = run_pipeline(data)
 
-    # Clean up file
-    os.remove(file_path)
+# ----------------------------
+# 3 Alerts
+# ----------------------------
+@app.post("/alerts")
+def alerts(data: LocationInput):
 
-    return result
+    analyzer = FarmAnalyzer(data.lat, data.lon)
+    analyzer.fetch_all()
 
-if __name__ == "__main__":
-    import uvicorn
-    uvicorn.run("main:app", host="0.0.0.0", port=8000, reload=True)
+    # Basic soil+weather features for threshold alerts
+    features = analyzer.get_features()
+
+    # Rainfall ML features from Open-Meteo
+    rainfall_features = analyzer.get_rainfall_model_features()
+
+    # Run CatBoost rainfall prediction
+    rainfall_result = predict_rain(rainfall_features)
+
+    # Generate alerts using weather features + ML prediction
+    alert_list = generate_alerts(features, rainfall_result)
+
+    # Send ALL alerts via SMS
+    if alert_list:
+        try:
+            from services.sms_alert import send_sms_alert
+            sms_body = f"OSIT Farm Alert ({data.lat}, {data.lon}):\n" + "\n".join(alert_list)
+            send_sms_alert(sms_body)
+        except Exception as e:
+            print(f"[WARN] SMS failed: {e}")
+
+    return {
+        "location": {"lat": data.lat, "lon": data.lon},
+        "rainfall_prediction": rainfall_result,
+        "alerts": alert_list
+    }
+
+
+
+@app.post("/predict-rainfall")
+def predict_rainfall_api(data: RainfallLocationInput):
+
+    analyzer = FarmAnalyzer(data.lat,data.lon)
+
+    features = analyzer.get_rainfall_model_features()
+
+    return predict_rain(features)
+
+
+@app.post("/predict-with-image")
+def predict_with_image(
+    file: UploadFile = File(...)
+):
+
+    path = f"temp_{file.filename}"
+
+    try:
+        with open(path,"wb") as buffer:
+            shutil.copyfileobj(file.file,buffer)
+
+        result = detect_disease(path)
+
+        return result
+
+    finally:
+        if os.path.exists(path):
+            os.remove(path)

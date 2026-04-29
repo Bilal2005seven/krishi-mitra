@@ -1,57 +1,88 @@
-# features/plant_disease.py
-
 from google import genai
-from PIL import Image
+from google.genai import types
 from dotenv import load_dotenv
 import os
 import json
+import time
 
 load_dotenv()
 
-# Load API key safely
-API_KEY = os.getenv("GOOGLE_API_KEY")
-
-client = genai.Client(api_key=API_KEY)
+client = genai.Client(
+    api_key=os.getenv("GOOGLE_API_KEY")
+)
 
 
 def detect_disease(image_path: str):
-    """
-    Detect plant disease from image and return structured report
-    """
 
     if not image_path:
         return {"error": "No image provided"}
 
     try:
-        img = Image.open(image_path)
+        with open(image_path, "rb") as f:
+            image_bytes = f.read()
+
     except Exception as e:
-        return {"error": f"Image error: {str(e)}"}
+        return {
+            "error": f"Image error: {str(e)}"
+        }
+
 
     prompt = """
-    You are an AI Agriculture Expert.
+    Return ONLY valid JSON.
 
-    Analyze the plant image and return:
-    1. Disease name (or 'Healthy')
-    2. Confidence level
-    3. Causes
-    4. Treatment steps
-    5. Prevention tips
+    {
+      "disease_name":"",
+      "confidence":"",
+      "causes":[""],
+      "treatment_steps":[""],
+      "prevention_tips":[""]
+    }
 
-    Respond strictly in JSON format.
+    Do not include markdown.
+    Do not add text outside JSON.
     """
 
-    try:
-        response = client.models.generate_content(
-            model=os.getenv("GEMINI_MODEL", "gemini-2.5-pro"),
-            contents=[prompt, img],
-            config={
-                "response_mime_type": "application/json",
-            },
-        )
 
-        result = json.loads(response.text)
+    delays = [5,15,35]
 
-        return result
+    for delay in delays:
 
-    except Exception as e:
-        return {"error": f"API error: {str(e)}"}
+        try:
+
+            response = client.models.generate_content(
+                model="gemini-3-flash-preview",
+                contents=[
+                    types.Part.from_bytes(
+                        data=image_bytes,
+                        mime_type="image/jpeg"
+                    ),
+                    prompt
+                ],
+                config={
+                    "response_mime_type":"application/json"
+                }
+            )
+
+            try:
+                return json.loads(response.text)
+
+            except Exception:
+                return {
+                    "raw_response": response.text
+                }
+
+
+        except Exception as e:
+
+            if "429" in str(e):
+                time.sleep(delay)
+                continue
+
+            return {
+                "error": f"API error: {str(e)}"
+            }
+
+
+    return {
+        "error":"Quota retry failed"
+    }

@@ -1,5 +1,5 @@
 # services/pipeline.py
-
+from services.sms_alert import send_sms_alert
 from features.log_lat import FarmAnalyzer
 from features.agent import recommend_crops, merge_recommendations
 from features.llm_recommendation import llm_recommend
@@ -9,7 +9,7 @@ from features.doctor import detect_disease
 # =========================
 # ALERT ENGINE
 # =========================
-def generate_alerts(features: dict):
+def generate_alerts(features: dict, rainfall_result: dict = None):
     alerts = []
 
     if features["rainfall"] < 5:
@@ -23,6 +23,13 @@ def generate_alerts(features: dict):
 
     if features["humidity"] > 85:
         alerts.append("⚠️ High humidity - risk of fungal diseases")
+
+    # ML-based rainfall prediction alerts
+    if rainfall_result:
+        if rainfall_result.get("rain_tomorrow") == "Yes":
+            alerts.append("🌧 Rain likely tomorrow (ML prediction) - delay irrigation and protect crops")
+        else:
+            alerts.append("☀️ No rain predicted tomorrow (ML prediction) - irrigation may be needed")
 
     return alerts
 
@@ -76,6 +83,16 @@ def run_pipeline(user_input: dict):
     # 6. Alerts
     # =========================
     alerts = generate_alerts(features)
+
+    # Send SMS only for critical weather alerts
+    critical_alerts = []
+
+    for alert in alerts:
+        if "Heatwave" in alert or "Heavy rain" in alert:
+            critical_alerts.append(alert)
+
+    if critical_alerts:
+        send_sms_alert("\n".join(critical_alerts))
 
     # =========================
     # 7. Final Response
