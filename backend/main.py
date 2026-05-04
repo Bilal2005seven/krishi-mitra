@@ -1,11 +1,14 @@
 from fastapi import FastAPI, UploadFile, File
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel
+from typing import Optional, List
 import shutil, os
 
 from schemas.location_schema import LocationInput
 from schemas.rainfall_schema import RainfallLocationInput
 
 from features.log_lat import FarmAnalyzer
-from features.doctor import detect_disease
+from features.doctor import detect_disease, chat_followup
 
 from model.crop_recomm import predict_crop
 from model.rainfall_recommend import predict_rain
@@ -16,6 +19,14 @@ from services.pipeline import generate_alerts, run_pipeline
 
 
 app = FastAPI(title="OSIT API ")
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 
 @app.get("/")
@@ -137,3 +148,17 @@ def predict_with_image(
     finally:
         if os.path.exists(path):
             os.remove(path)
+
+
+# ----------------------------
+# 6 Doctor Chat Follow-up
+# ----------------------------
+
+class DoctorChatInput(BaseModel):
+    question: str
+    disease_context: dict = {}
+
+@app.post("/doctor-chat")
+def doctor_chat(data: DoctorChatInput):
+    answer = chat_followup(data.disease_context, data.question)
+    return {"answer": answer}

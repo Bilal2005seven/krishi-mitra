@@ -19,7 +19,8 @@ def predict_crop(features):
 
         prediction = loaded_model.predict(input_array)
 
-        return prediction[0]
+        # Convert numpy string to native Python string for JSON serialization
+        return str(prediction[0])
 
     except Exception as e:
         return {
